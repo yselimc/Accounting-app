@@ -12,7 +12,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from accounting_app.views.accounts_view import AccountsView
 from accounting_app.views.settings_view import SettingsView
+from accounting_app.views.transactions_view import TransactionsView
 
 # Sidebar items: (label, icon_placeholder)
 _NAV_ITEMS = [
@@ -70,7 +72,11 @@ class MainWindow(QMainWindow):
         """Create a page widget for each navigation item."""
         # Placeholder pages for features not yet implemented
         for label in _NAV_ITEMS:
-            if label == "Settings":
+            if label == "Bank Accounts":
+                page = AccountsView(self.conn)
+            elif label == "Transactions":
+                page = TransactionsView(self.conn)
+            elif label == "Settings":
                 page = SettingsView(self.conn)
             else:
                 page = self._placeholder(label)
