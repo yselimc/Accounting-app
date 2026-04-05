@@ -30,6 +30,7 @@ from accounting_app.services.csv_importer import (
     import_transactions,
     parse_csv,
 )
+from accounting_app.services.pdf_importer import parse_pdf
 
 
 class ImportWizard(QDialog):
@@ -38,12 +39,13 @@ class ImportWizard(QDialog):
     def __init__(self, conn: sqlite3.Connection, parent=None) -> None:
         super().__init__(parent)
         self.conn = conn
-        self.setWindowTitle("Import CSV")
+        self.setWindowTitle("Import Statement")
         self.setMinimumSize(700, 500)
 
         self.parsed_rows: list[dict] = []
         self.csv_headers: list[str] = []
         self.file_path = ""
+        self.file_type = "csv"  # "csv" or "pdf"
 
         layout = QVBoxLayout(self)
 
@@ -71,9 +73,16 @@ class ImportWizard(QDialog):
     def _build_step1(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(QLabel("<h3>Step 1: Select CSV File and Account</h3>"))
+        layout.addWidget(QLabel("<h3>Step 1: Select File and Account</h3>"))
 
         form = QFormLayout()
+
+        # File type selector
+        self.file_type_combo = QComboBox()
+        self.file_type_combo.addItems(["CSV", "PDF"])
+        self.file_type_combo.currentTextChanged.connect(self._on_file_type_changed)
+        form.addRow("File Type:", self.file_type_combo)
+
         file_row = QHBoxLayout()
         self.file_edit = QLineEdit()
         self.file_edit.setReadOnly(True)
@@ -81,7 +90,7 @@ class ImportWizard(QDialog):
         browse_btn.clicked.connect(self._browse_file)
         file_row.addWidget(self.file_edit)
         file_row.addWidget(browse_btn)
-        form.addRow("CSV File:", file_row)
+        form.addRow("File:", file_row)
 
         self.account_combo = QComboBox()
         for acct in bank_account.get_all(self.conn):
@@ -99,14 +108,25 @@ class ImportWizard(QDialog):
         layout.addStretch()
         self.stack.addWidget(page)
 
+    def _on_file_type_changed(self, text: str) -> None:
+        self.file_type = text.lower()
+        is_csv = self.file_type == "csv"
+        self.delimiter_edit.setEnabled(is_csv)
+        self.date_format_edit.setEnabled(True)
+        if not is_csv:
+            self.date_format_edit.setText("%d/%m/%Y")
+
     def _browse_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select CSV File", "", "CSV Files (*.csv);;All Files (*)"
-        )
+        if self.file_type == "pdf":
+            filter_str = "PDF Files (*.pdf);;All Files (*)"
+        else:
+            filter_str = "CSV Files (*.csv);;All Files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Select File", "", filter_str)
         if path:
             self.file_edit.setText(path)
             self.file_path = path
-            self._read_csv_headers()
+            if self.file_type == "csv":
+                self._read_csv_headers()
 
     def _read_csv_headers(self) -> None:
         try:
@@ -212,6 +232,40 @@ class ImportWizard(QDialog):
                     item.setBackground(QColor(255, 200, 200))
                 self.preview_table.setItem(row, col, item)
 
+    def _populate_preview_pdf(self) -> None:
+        """Parse PDF and populate preview table."""
+        try:
+            self.parsed_rows = parse_pdf(
+                self.file_path,
+                date_format=self.date_format_edit.text() or "%d/%m/%Y",
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "PDF Error", f"Failed to parse PDF:\n{e}")
+            self.parsed_rows = []
+            return
+
+        self.parsed_rows = check_duplicates(self.conn, self.parsed_rows)
+
+        dup_count = sum(1 for r in self.parsed_rows if r["is_duplicate"])
+        self.dup_label.setText(
+            f"Found {len(self.parsed_rows)} transactions, {dup_count} duplicates (shown in red)."
+        )
+
+        self.preview_table.setRowCount(len(self.parsed_rows))
+        for row, txn in enumerate(self.parsed_rows):
+            items = [
+                txn["date"],
+                txn["description"],
+                f"{txn['amount']:.2f}",
+                txn["transaction_type"],
+                "Yes" if txn["is_duplicate"] else "No",
+            ]
+            for col, val in enumerate(items):
+                item = QTableWidgetItem(val)
+                if txn["is_duplicate"]:
+                    item.setBackground(QColor(255, 200, 200))
+                self.preview_table.setItem(row, col, item)
+
     # ---- Step 4: Import ----
     def _build_step4(self) -> None:
         page = QWidget()
@@ -236,7 +290,10 @@ class ImportWizard(QDialog):
     # ---- Navigation ----
     def _go_back(self) -> None:
         idx = self.stack.currentIndex()
-        if idx > 0:
+        if idx == 2 and self.file_type == "pdf":
+            # PDF: skip column mapping, go back to step 1
+            self.stack.setCurrentIndex(0)
+        elif idx > 0:
             self.stack.setCurrentIndex(idx - 1)
         self._update_buttons()
 
@@ -244,13 +301,20 @@ class ImportWizard(QDialog):
         idx = self.stack.currentIndex()
         if idx == 0:
             if not self.file_path:
-                QMessageBox.warning(self, "Error", "Please select a CSV file.")
+                QMessageBox.warning(self, "Error", "Please select a file.")
                 return
             if self.account_combo.currentData() is None:
                 QMessageBox.warning(self, "Error", "Please add a bank account first.")
                 return
-            self._read_csv_headers()
-            self._populate_mapping_combos()
+            if self.file_type == "csv":
+                self._read_csv_headers()
+                self._populate_mapping_combos()
+            else:
+                # PDF: skip column mapping, go straight to preview
+                self._populate_preview_pdf()
+                self.stack.setCurrentIndex(2)
+                self._update_buttons()
+                return
         elif idx == 1:
             self._populate_preview()
         elif idx == 2:
