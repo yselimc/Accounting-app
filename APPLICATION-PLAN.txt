@@ -1,0 +1,443 @@
+================================================================================
+                        ACCOUNTING APPLICATION PLAN
+                    Small Business Financial Management
+================================================================================
+
+1. PROJECT OVERVIEW
+================================================================================
+
+A desktop accounting application for a small local company, built with Python
+and PyQt6. The application manages multiple bank accounts, tracks monthly
+income and expenses, handles employee salaries, invoices, material costs, and
+calculates dynamic selling prices based on configurable profit percentages.
+
+Target User    : Small business owner managing 3-4 bank accounts
+Deployment     : Local desktop application (fully offline, no cloud)
+Users          : Single-user
+Data Storage   : Local SQLite database file
+
+
+2. TECH STACK
+================================================================================
+
+Language        : Python 3.12+
+GUI Framework   : PyQt6
+Database        : SQLite (via Python sqlite3 standard library)
+PDF Parsing     : pdfplumber (bank statement PDF import)
+PDF Generation  : reportlab (invoice PDF export)
+CSV Processing  : Python csv standard library + pandas
+XLSX Export     : openpyxl
+Charting        : matplotlib (embedded in PyQt6 via matplotlib.backends.backend_qtagg)
+Testing         : pytest, pytest-qt (GUI tests)
+Packaging       : pyproject.toml with setuptools
+
+
+3. FEATURE BREAKDOWN
+================================================================================
+
+FEATURE 1 -- Bank Account Management
+--------------------------------------
+- Add, edit, and delete bank accounts (name, bank, account number, type)
+- Import transactions from CSV files with configurable column mapping per bank
+- Import transactions from PDF bank statements (pdfplumber table extraction)
+- Transaction list view with filtering by date range, account, and category
+- Manual transaction entry for cash or untracked payments
+- Transaction categorization with user-defined categories
+- Duplicate detection on import (hash of date + amount + description)
+
+FEATURE 2 -- Monthly Financial Summary
+--------------------------------------
+- Dashboard view showing monthly aggregates across all accounts
+- Total income, total expenses, and net revenue per month
+- Breakdown by expense/income category
+- Year-over-year comparison
+- Embedded matplotlib bar/line charts for visual summaries
+- Export monthly summary to XLSX or PDF
+
+FEATURE 3 -- Employee Salary Tracking
+--------------------------------------
+- Employee registry: name, role, start date, salary amount, payment frequency
+- Monthly salary payment records
+- Salary history per employee
+- Total payroll cost per month (integrated into monthly summary as expense)
+
+FEATURE 4 -- Invoice Management
+--------------------------------------
+- Create invoices with: customer info, line items (description, qty, unit price),
+  tax rate, and total
+- Auto-generate invoice numbers (configurable prefix + sequential number)
+- Invoice status tracking: draft, sent, paid, overdue
+- Export invoice to PDF (professional layout via reportlab)
+- Invoice list with filtering by status, date range, and customer
+- Link paid invoices to incoming bank transactions
+
+FEATURE 5 -- Material Cost Tracking
+--------------------------------------
+- Material registry: name, supplier, unit of measurement, current unit price
+- Purchase history: date, quantity, unit price, total cost, supplier
+- Price trend tracking per material over time
+- Average cost calculation (weighted by purchase quantity)
+
+FEATURE 6 -- Dynamic Sale Price Calculator
+--------------------------------------
+- Select one or more materials and specify quantities
+- System calculates total material cost
+- User-configurable profit percentage (can be set/changed daily)
+- Suggested selling price = total material cost x (1 + profit% / 100)
+- Option to add labor cost and overhead to the formula
+- Quick calculator view accessible from the main window sidebar
+
+
+4. DATABASE SCHEMA
+================================================================================
+
+Table: bank_accounts
+    - id              INTEGER PRIMARY KEY
+    - name            TEXT NOT NULL
+    - bank_name       TEXT NOT NULL
+    - account_number  TEXT
+    - account_type    TEXT (checking/savings/business)
+    - currency        TEXT DEFAULT 'TRY'
+    - created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+Table: transactions
+    - id                INTEGER PRIMARY KEY
+    - account_id        INTEGER FK -> bank_accounts
+    - date              DATE NOT NULL
+    - description       TEXT
+    - amount            REAL NOT NULL
+    - category_id       INTEGER FK -> categories (nullable)
+    - transaction_type  TEXT NOT NULL (income/expense)
+    - reference         TEXT
+    - import_hash       TEXT UNIQUE (for duplicate detection)
+    - created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+Table: categories
+    - id          INTEGER PRIMARY KEY
+    - name        TEXT UNIQUE NOT NULL
+    - type        TEXT (income/expense/both)
+    - parent_id   INTEGER FK -> categories (nullable, for hierarchy)
+
+Table: employees
+    - id                INTEGER PRIMARY KEY
+    - name              TEXT NOT NULL
+    - role              TEXT
+    - start_date        DATE
+    - base_salary       REAL NOT NULL
+    - payment_frequency TEXT DEFAULT 'monthly'
+    - is_active         BOOLEAN DEFAULT 1
+    - created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+Table: salary_payments
+    - id            INTEGER PRIMARY KEY
+    - employee_id   INTEGER FK -> employees
+    - payment_date  DATE NOT NULL
+    - amount        REAL NOT NULL
+    - period_start  DATE
+    - period_end    DATE
+    - notes         TEXT
+
+Table: customers
+    - id          INTEGER PRIMARY KEY
+    - name        TEXT NOT NULL
+    - email       TEXT
+    - address     TEXT
+    - tax_id      TEXT
+    - created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+Table: invoices
+    - id                    INTEGER PRIMARY KEY
+    - invoice_number        TEXT UNIQUE NOT NULL
+    - customer_id           INTEGER FK -> customers
+    - issue_date            DATE NOT NULL
+    - due_date              DATE
+    - status                TEXT DEFAULT 'draft' (draft/sent/paid/overdue)
+    - subtotal              REAL
+    - tax_rate              REAL DEFAULT 0.0
+    - tax_amount            REAL
+    - total                 REAL
+    - notes                 TEXT
+    - linked_transaction_id INTEGER FK -> transactions (nullable)
+    - created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+Table: invoice_items
+    - id          INTEGER PRIMARY KEY
+    - invoice_id  INTEGER FK -> invoices
+    - description TEXT NOT NULL
+    - quantity    REAL NOT NULL
+    - unit_price  REAL NOT NULL
+    - total       REAL NOT NULL
+
+Table: materials
+    - id                 INTEGER PRIMARY KEY
+    - name               TEXT NOT NULL
+    - supplier           TEXT
+    - unit               TEXT (kg/piece/meter/liter etc.)
+    - current_unit_price REAL NOT NULL
+    - created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+Table: material_purchases
+    - id            INTEGER PRIMARY KEY
+    - material_id   INTEGER FK -> materials
+    - purchase_date DATE NOT NULL
+    - quantity      REAL NOT NULL
+    - unit_price    REAL NOT NULL
+    - total_cost    REAL NOT NULL
+    - supplier      TEXT
+    - notes         TEXT
+
+Table: settings
+    - key    TEXT PRIMARY KEY
+    - value  TEXT
+    (Stores: profit_percentage, invoice_prefix, company_name,
+     company_address, tax_id, default_currency, etc.)
+
+Table: import_configs
+    - id              INTEGER PRIMARY KEY
+    - account_id      INTEGER FK -> bank_accounts
+    - file_type       TEXT (csv/pdf)
+    - column_mapping  TEXT (JSON string)
+    - date_format     TEXT
+    - delimiter       TEXT DEFAULT ','
+
+
+5. UI SCREENS
+================================================================================
+
+Screen 1 -- Main Window
+    Tabbed interface with a sidebar navigation panel on the left.
+    Sidebar icons/labels for each major section.
+
+Screen 2 -- Dashboard
+    Monthly summary with quick stats at the top (total income, total expenses,
+    net revenue for current month). Matplotlib charts showing trends.
+    Recent transactions list at the bottom.
+
+Screen 3 -- Bank Accounts
+    List of all bank accounts with balances. Click an account to see its
+    transactions. "Add Account" and "Import Statement" buttons.
+
+Screen 4 -- Transactions
+    Full transaction table with columns: Date, Description, Amount, Category,
+    Account, Type. Filters for date range, account, category, type.
+    Search bar. Manual "Add Transaction" button.
+
+Screen 5 -- Import Wizard
+    Step 1: Select file (CSV or PDF) and choose target bank account
+    Step 2: For CSV - map columns (date, description, amount, etc.)
+            For PDF - review extracted table data
+    Step 3: Preview imported transactions, flag duplicates
+    Step 4: Confirm and import
+
+Screen 6 -- Employees
+    Employee list table. Add/edit employee dialog. Click employee to see
+    salary payment history. "Record Payment" button.
+    Summary: total monthly payroll.
+
+Screen 7 -- Invoices
+    Invoice list with status color coding (draft=gray, sent=blue, paid=green,
+    overdue=red). Filter by status. "Create Invoice" opens a form with
+    customer selection, line item editor, tax calculation.
+    "Export PDF" button per invoice.
+
+Screen 8 -- Materials
+    Material list with current prices. Click material for purchase history
+    and price trend chart. "Add Material" and "Record Purchase" buttons.
+
+Screen 9 -- Price Calculator
+    Left panel: Material selector with quantity inputs (add multiple materials)
+    Right panel: Cost breakdown table, profit percentage input (slider + number),
+    calculated selling price displayed prominently.
+    "Save as Quote" option.
+
+Screen 10 -- Settings
+    Company information (name, address, tax ID)
+    Default profit percentage
+    Invoice numbering format (prefix, starting number)
+    Category management (add/edit/delete categories)
+    Import configurations per bank account
+    Database backup/restore
+
+
+6. APPLICATION ARCHITECTURE
+================================================================================
+
+Pattern: Model-View-Controller (MVC) adapted for PyQt6
+
+    models/       SQLite data access layer using the repository pattern.
+                  One module per domain entity. All SQL queries live here.
+
+    views/        PyQt6 widget classes. One module per screen/dialog.
+                  Views emit signals, never access the database directly.
+
+    controllers/  Business logic that mediates between views and models.
+                  Handles validation, calculations, and workflow.
+
+    services/     Cross-cutting services:
+                  - CSV importer (configurable column mapping)
+                  - PDF importer (pdfplumber-based statement parser)
+                  - Invoice PDF generator (reportlab)
+                  - Price calculator engine
+                  - Report exporter (XLSX/PDF summaries)
+
+    utils/        Shared utilities:
+                  - Currency and date formatting
+                  - Configuration loader
+                  - Hash generation for deduplication
+
+
+7. SOURCE LAYOUT
+================================================================================
+
+Accounting-app/
+    src/
+        accounting_app/
+            __init__.py
+            __main__.py                 # Entry point
+            app.py                      # QApplication setup, main window launch
+            database.py                 # SQLite connection, schema creation, migrations
+            models/
+                __init__.py
+                bank_account.py
+                transaction.py
+                category.py
+                employee.py
+                invoice.py
+                material.py
+                settings.py
+            views/
+                __init__.py
+                main_window.py
+                dashboard.py
+                accounts_view.py
+                transactions_view.py
+                import_wizard.py
+                employees_view.py
+                invoices_view.py
+                materials_view.py
+                price_calculator.py
+                settings_view.py
+            controllers/
+                __init__.py
+                account_controller.py
+                transaction_controller.py
+                employee_controller.py
+                invoice_controller.py
+                material_controller.py
+                price_controller.py
+            services/
+                __init__.py
+                csv_importer.py
+                pdf_importer.py
+                invoice_pdf_generator.py
+                price_calculator.py
+                report_exporter.py
+            utils/
+                __init__.py
+                formatting.py
+                config.py
+    tests/
+        conftest.py
+        test_models/
+        test_controllers/
+        test_services/
+        test_views/
+    resources/
+        icons/
+    pyproject.toml
+    CLAUDE.md
+    STATUS.md
+    APPLICATION-PLAN.txt
+
+
+8. DEVELOPMENT PHASES
+================================================================================
+
+Phase 1 -- Foundation
+    - Project scaffolding (pyproject.toml, src layout, pytest config)
+    - SQLite database module with schema creation and migration support
+    - Core models: bank_accounts, transactions, categories, settings
+    - Main window shell with sidebar navigation
+    - Settings view with company info and basic configuration
+
+Phase 2 -- Bank Accounts & Transactions
+    - Bank account CRUD views and controllers
+    - Transaction list view with filtering and search
+    - CSV import service with configurable column mapping
+    - Import wizard UI (CSV flow)
+    - Manual transaction entry dialog
+    - Category management
+
+Phase 3 -- PDF Import & Financial Summary
+    - PDF bank statement parser using pdfplumber
+    - Import wizard PDF flow
+    - Dashboard view with monthly summary calculations
+    - Matplotlib charts embedded in dashboard
+    - XLSX/PDF summary export
+
+Phase 4 -- Employees & Salaries
+    - Employee CRUD views and controllers
+    - Salary payment recording
+    - Salary history view
+    - Payroll integration with monthly summary
+
+Phase 5 -- Invoices
+    - Customer CRUD
+    - Invoice creation form with line item editor
+    - Invoice PDF generation using reportlab
+    - Invoice list with status tracking and filtering
+    - Link paid invoices to bank transactions
+
+Phase 6 -- Materials & Price Calculator
+    - Material registry CRUD
+    - Purchase history tracking and price trend chart
+    - Price calculator view
+    - Dynamic selling price formula with configurable profit %
+
+Phase 7 -- Polish & Testing
+    - Comprehensive test suite (pytest + pytest-qt)
+    - Error handling and edge cases
+    - UI polish: consistent styling, keyboard shortcuts, validation
+    - Security review: parameterized queries, file path validation
+    - User documentation
+
+
+9. KEY DESIGN DECISIONS
+================================================================================
+
+SQLite over PostgreSQL
+    Single-user desktop app. SQLite is zero-configuration, file-based,
+    embedded. No database server needed. Backup = copy the file.
+
+PyQt6 over Tkinter/wxPython
+    Modern native look, rich widget library (tables, trees, tabs, dialogs),
+    mature and well-documented, supports embedding matplotlib charts.
+
+Repository Pattern for Data Access
+    All SQL queries live in model modules. Controllers and views never
+    write raw SQL. Makes unit testing easier (mock the repository).
+
+Schema Migrations
+    Versioned SQL scripts in a migrations/ directory. A schema_version
+    table tracks which migrations have been applied. Simple and transparent.
+
+Import Hash for Deduplication
+    SHA-256 hash of (date + amount + description) stored per transaction.
+    Prevents duplicate imports when the same statement is imported twice.
+
+Settings as Key-Value Table
+    Simple and flexible for a small number of configuration values.
+    No need for a complex configuration system.
+
+
+10. SECURITY CONSIDERATIONS
+================================================================================
+
+- All SQL queries use parameterized statements (? placeholders, never
+  string formatting or f-strings for query construction)
+- File path validation on all import/export operations
+- Input validation on all financial amounts (reject negative values
+  where inappropriate, enforce decimal precision)
+- SQLite database file permissions set to user-only read/write (0600)
+- No credentials or secrets stored in source code
+- Database backup before schema migrations
